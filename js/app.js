@@ -237,6 +237,93 @@ const ageAt=(b,d)=>{let a=d.getFullYear()-b.getFullYear();if(d.getMonth()<b.getM
 function fracParse(s){s=String(s).trim();if(s.includes("/")){const[a,b]=s.split("/").map(Number);return b?a/b:0}const x=parseFloat(s);return isFinite(x)?(x>1?x/100:x):0}
 const pct=x=>(x*100).toFixed(2).replace(/\.?0+$/,"")+"%";
 
+/* ---------- 소송비용액 확정: 상태 · 입력 카드 · Gemini 분석 ---------- */
+const SC={side:"p",e:false,rows:[],text:"",msg:"",busy:false};
+const scBlank=i=>({ins:Math.min(3,i+1),no:"",value:0,filer:i===0?"p":"d",law:{p:true,d:true},paid:{p:0,d:0},svc:{p:0,d:0},burden:"1/2",order:"",warn:""});
+function scRender(){
+  const el=document.getElementById("scRows");if(!el)return;
+  const m=n=>n?commas(String(Math.round(n))):"";
+  el.innerHTML=SC.rows.map((r,i)=>`<div class="opt sc-row" data-i="${i}" style="margin:0">
+   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><b style="font-size:14px">심급 ${i+1}</b><button type="button" class="btn ghost sm" data-scdel="${i}">삭제</button></div>
+   ${r.order?`<div class="small-note" style="background:var(--surface);border-radius:6px;padding:8px 10px">주문: ${esc(r.order)}</div>`:""}
+   ${r.warn?`<div class="warnbox">${esc(r.warn)}</div>`:""}
+   <div class="grid2">
+    <label class="f">심급<select class="sc-ins"><option value="1"${r.ins==1?" selected":""}>제1심</option><option value="2"${r.ins==2?" selected":""}>항소심 (인지 1.5배)</option><option value="3"${r.ins==3?" selected":""}>상고심 (인지 2배)</option></select></label>
+    <label class="f">사건번호<input type="text" class="sc-no" value="${esc(r.no)}"></label>
+    <label class="f">소가 (상소심은 불복 범위)<div class="unit"><input type="number" class="sc-val" value="${Math.round(r.value)||""}"><span>원</span></div></label>
+    <label class="f">이 심급을 제기한 쪽 (인지 납부)<select class="sc-filer"><option value="p"${r.filer==="p"?" selected":""}>원고</option><option value="d"${r.filer==="d"?" selected":""}>피고</option></select></label>
+    <label class="f">원고 부담비율 (예: 1/3, 0, 1, 각자)<input type="text" class="sc-bur" value="${esc(r.burden)}"></label>
+   </div>
+   <div class="grid2">
+    <label class="check"><input type="checkbox" class="sc-lp"${r.law.p?" checked":""}>원고 소송대리인(변호사) 있음</label>
+    <label class="check"><input type="checkbox" class="sc-ld"${r.law.d?" checked":""}>피고 소송대리인(변호사) 있음</label>
+    <label class="f">원고 실제 지급 보수 (선택)<div class="unit"><input type="number" class="sc-pp" value="${r.paid.p||""}"><span>원</span></div></label>
+    <label class="f">피고 실제 지급 보수 (선택)<div class="unit"><input type="number" class="sc-pd" value="${r.paid.d||""}"><span>원</span></div></label>
+    <label class="f">원고 송달료 사용액<div class="unit"><input type="number" class="sc-sp" value="${r.svc.p||""}"><span>원</span></div></label>
+    <label class="f">피고 송달료 사용액<div class="unit"><input type="number" class="sc-sd" value="${r.svc.d||""}"><span>원</span></div></label>
+   </div></div>`).join("");
+}
+function scRead(){
+  const side=document.getElementById("scSide"),e=document.getElementById("scE");
+  if(side)SC.side=side.value;if(e)SC.e=e.checked;
+  document.querySelectorAll(".sc-row").forEach(el=>{const r=SC.rows[+el.dataset.i];if(!r)return;const q=c=>el.querySelector(c);
+    r.ins=+q(".sc-ins").value;r.no=q(".sc-no").value;r.value=numOf(q(".sc-val").value);r.filer=q(".sc-filer").value;r.burden=q(".sc-bur").value;
+    r.law={p:q(".sc-lp").checked,d:q(".sc-ld").checked};r.paid={p:numOf(q(".sc-pp").value),d:numOf(q(".sc-pd").value)};r.svc={p:numOf(q(".sc-sp").value),d:numOf(q(".sc-sd").value)}});
+}
+const scMsg=(h)=>{SC.msg=h;const m=document.getElementById("scMsg");if(m)m.innerHTML=h};
+const fileB64=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(",")[1]);r.onerror=()=>no(r.error);r.readAsDataURL(f)});
+const SC_PROMPT=`첨부한 것은 대한민국 민사 판결문(제1심·항소심·상고심 중 하나 이상, 스캔본일 수 있음)입니다. 소송비용액 확정 계산에 필요한 값만 뽑아 JSON으로 답하세요.
+판결문 하나(심급 하나)마다 cases 배열에 한 항목을 넣고, 심급 순서(제1심→항소심→상고심)로 정렬하세요.
+- instance: 1(제1심), 2(항소심), 3(상고심)
+- case_no: 사건번호 (예: 2025가단12345)
+- court: 법원명
+- claim_value: 그 심급의 소송목적의 값(원). 판결문에 소가가 없으면 제1심은 청구취지의 금전 청구액(이자·지연손해금 제외), 상소심은 상소인이 불복한 범위의 금액(원심 인용액 또는 기각액 중 상소취지 범위)을 숫자로. 추정했으면 value_note에 근거를 적으세요.
+- filed_by: 그 심급을 제기한 쪽. 제1심은 "원고". 상소심은 상소인이 원고면 "원고", 피고면 "피고". 쌍방 상소면 "쌍방".
+- plaintiff_lawyer / defendant_lawyer: 당사자 표시에 소송대리인 변호사(법무법인 포함)가 적혀 있으면 true
+- cost_order: 주문 중 소송비용 부분 원문 그대로
+- cost_scope: 그 주문이 "소송총비용"을 정하면 "total", 그 심급 비용만이면 "this"
+- plaintiff_burden: 소송비용 중 원고가 부담하는 비율을 분수 문자열로 ("1", "0", "1/3", "30/100"). "각자 부담"이면 "각자".
+- value_note: 소가를 추정했거나 확인이 필요한 사정 (없으면 빈 문자열)
+판결문에 없는 내용은 지어내지 말고 빈 문자열이나 0으로 두세요.`;
+const SC_SCHEMA={type:"OBJECT",properties:{cases:{type:"ARRAY",items:{type:"OBJECT",properties:{
+  instance:{type:"INTEGER"},case_no:{type:"STRING"},court:{type:"STRING"},claim_value:{type:"NUMBER"},filed_by:{type:"STRING"},
+  plaintiff_lawyer:{type:"BOOLEAN"},defendant_lawyer:{type:"BOOLEAN"},cost_order:{type:"STRING"},cost_scope:{type:"STRING"},
+  plaintiff_burden:{type:"STRING"},value_note:{type:"STRING"}},required:["instance","claim_value","filed_by","cost_order","plaintiff_burden"]}}},required:["cases"]};
+async function scAnalyze(files,apiKey,model){
+  if(SC.busy)return;
+  if(!apiKey){document.getElementById("gmSet").open=true;scMsg(`<span style="color:var(--warn)">먼저 위 "Gemini API 설정"에 키를 넣고 저장하세요.</span>`);return}
+  const ok=files.filter(f=>/pdf|image\//.test(f.type));
+  if(!ok.length){scMsg(`<span style="color:var(--warn)">PDF나 이미지 파일만 읽을 수 있습니다.</span>`);return}
+  const size=ok.reduce((a,f)=>a+f.size,0);
+  if(size>18*1024*1024){scMsg(`<span style="color:var(--warn)">파일 합계가 18MB를 넘습니다. 나눠서 넣어 주세요.</span>`);return}
+  SC.busy=true;scMsg(`판결문 ${ok.length}개를 읽는 중입니다… (보통 10~40초)`);
+  try{
+    const parts=[];for(const f of ok){parts.push({text:`[파일: ${f.name}]`});parts.push({inline_data:{mime_type:f.type||"application/pdf",data:await fileB64(f)}})}
+    parts.push({text:SC_PROMPT});
+    const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:"POST",
+      headers:{"Content-Type":"application/json","x-goog-api-key":apiKey},
+      body:JSON.stringify({contents:[{role:"user",parts}],generationConfig:{temperature:0,responseMimeType:"application/json",responseSchema:SC_SCHEMA}})});
+    const j=await res.json().catch(()=>({}));
+    if(!res.ok){const m=j.error&&j.error.message||res.statusText;throw new Error(res.status===400&&/API key/i.test(m)?"API 키가 올바르지 않습니다.":res.status===404?`모델 "${model}"을 찾을 수 없습니다. 설정에서 모델명을 확인하세요.`:res.status===429?"사용 한도를 넘었습니다. 잠시 뒤 다시 시도하세요.":m)}
+    const txt=(j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts||[]).map(p=>p.text||"").join("");
+    const data=JSON.parse(txt);const cs=(data.cases||[]).sort((a,b)=>(a.instance||1)-(b.instance||1));
+    if(!cs.length)throw new Error("판결문에서 필요한 내용을 찾지 못했습니다.");
+    const side=v=>/피고/.test(v||"")?"d":"p";
+    SC.rows=cs.map(c=>{const r=scBlank(0);const warn=[];
+      r.ins=[1,2,3].includes(c.instance)?c.instance:1;r.no=c.case_no||"";r.value=Math.max(0,Math.round(+c.claim_value||0));
+      r.filer=r.ins===1?"p":side(c.filed_by);if(/쌍방/.test(c.filed_by||""))warn.push("쌍방 상소: 인지는 한쪽만 반영됩니다. 상대방 인지는 송달료 칸 등에 직접 더하세요.");
+      r.law={p:!!c.plaintiff_lawyer,d:!!c.defendant_lawyer};r.burden=String(c.plaintiff_burden||"").trim()||"1/2";
+      r.order=c.cost_order||"";r.scope=c.cost_scope;if(c.value_note)warn.push("소가: "+c.value_note);if(!r.value)warn.push("소가를 찾지 못했습니다. 직접 넣어 주세요.");
+      r.warn=warn.join(" ");return r});
+    // 상급심이 "소송총비용" 부담을 정했으면 하급심에도 그 비율을 적용
+    const tot=[...SC.rows].reverse().find(r=>r.scope==="total");
+    if(tot)SC.rows.forEach(r=>{if(r.ins<tot.ins&&r.burden!==tot.burden){r.burden=tot.burden;r.warn=(r.warn?r.warn+" ":"")+`상급심이 소송총비용 부담을 정해 원고 부담비율을 ${tot.burden}로 맞췄습니다.`}});
+    scRender();runCalc();
+    scMsg(`<span style="color:var(--ok)">${cs.length}개 심급을 읽었습니다.</span> 아래 값을 판결문과 대조하고, 송달료 사용액은 직접 넣으세요.`);
+  }catch(e){scMsg(`<span style="color:var(--warn)">분석하지 못했습니다: ${esc(e.message||e)}</span>`)}
+  finally{SC.busy=false}
+}
+
 const CALCS=[
  {grp:"소송비용"},
  {id:"stamp",t:"소장·상소 인지대",basis:"민사소송 등 인지법 제2조·제3조, 제7조 · 지급명령 1/10, 민사조정 1/5",
@@ -250,6 +337,59 @@ const CALCS=[
   <label class="f">실제 지급한 보수 (선택, 이보다 많이 산입되지 않음)<div class="unit"><input type="number" id="f2" placeholder="예: 5,500,000"><span>원</span></div></label>`,
   run(){const x=v("f1"),paid=v("f2");const a=x>0?lawyerFee(x):0;const r=paid>0?Math.min(a,paid):a;
    return`<div class="res-kicker">한 심급에 산입되는 보수</div><div class="big num">${won(r)}</div><dl class="kv num"><dt>별표 기준액</dt><dd>${won(a)}</dd>${paid>0?`<dt>실제 지급액</dt><dd>${won(paid)}</dd>`:""}</dl><p class="small-note">심급마다 따로 계산합니다. 소가를 산정할 수 없는 사건, 가압류·가처분 등은 규칙의 별도 기준을 확인하세요.</p>`}},
+ {id:"costs",t:"소송비용액 확정 (판결문 AI 분석)",basis:"민사소송법 제110조 · 인지법 · 변호사보수의 소송비용 산입에 관한 규칙 · 판결문은 Gemini API로 분석",
+  form:`<details class="opt" id="gmSet"><summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--fg)">Gemini API 설정 <span id="gmState" class="badge"></span></summary>
+   <label class="f">API 키 (aistudio.google.com 에서 발급)<input type="password" id="gmKey" autocomplete="off" placeholder="AIza..."></label>
+   <label class="f">모델<input type="text" id="gmModel" list="gmModels"></label><datalist id="gmModels"><option value="gemini-2.5-flash"><option value="gemini-2.5-pro"></datalist>
+   <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn sm" id="gmSave">이 브라우저에 저장</button><button type="button" class="btn ghost sm" id="gmDel">키 지우기</button></div>
+   <p class="small-note" style="margin:0">키는 이 브라우저에만 저장되고 Google 외 다른 곳으로 보내지 않습니다. 공용 PC에서는 쓰고 나서 지우세요. 무료 등급 키로 보낸 자료는 Google이 서비스 개선에 쓸 수 있으니, 의뢰인 사건은 결제가 연결된 유료 등급 키를 권합니다.</p></details>
+  <div class="panel" style="padding:18px;display:grid;gap:10px">
+   <label class="drop" id="scDrop"><input type="file" id="scFiles" accept="application/pdf,image/*" multiple hidden><b>판결문을 끌어다 놓거나 눌러서 첨부</b><span>PDF·스캔본·사진 모두 됩니다. 1심·항소심·상고심을 함께 넣으면 심급별로 나눠 계산합니다. 첨부하면 바로 읽습니다.</span></label>
+   <div class="small-note" id="scMsg" aria-live="polite"></div>
+  </div>
+  <div class="grid2"><label class="f">신청인 (비용을 받으려는 쪽)<select id="scSide"><option value="p">원고</option><option value="d">피고</option></select></label></div>
+  <label class="check"><input type="checkbox" id="scE">전자소송 사건 (인지액 10% 감액)</label>
+  <div class="rows" id="scRows" style="gap:12px"></div>
+  <div><button type="button" class="btn ghost sm" id="scAdd">심급 직접 추가</button></div>`,
+  init(){
+   const K="ld-gemini";const cfg=LS.get(K,{key:"",model:"gemini-2.5-flash"});
+   const key=document.getElementById("gmKey"),mdl=document.getElementById("gmModel"),stt=document.getElementById("gmState");
+   key.value=cfg.key||"";mdl.value=cfg.model||"gemini-2.5-flash";
+   const showState=()=>{stt.textContent=key.value?"키 저장됨":"키 필요";stt.className="badge"+(key.value?"":" strong")};showState();
+   if(!cfg.key)document.getElementById("gmSet").open=true;
+   document.getElementById("gmSave").onclick=()=>{LS.set(K,{key:key.value.trim(),model:mdl.value.trim()||"gemini-2.5-flash"});showState();toast("저장했습니다")};
+   document.getElementById("gmDel").onclick=()=>{key.value="";LS.set(K,{key:"",model:mdl.value});showState();toast("키를 지웠습니다")};
+   document.getElementById("scSide").value=SC.side;document.getElementById("scE").checked=SC.e;
+   scRender();
+   document.getElementById("scAdd").onclick=()=>{scRead();SC.rows.push(scBlank(SC.rows.length));scRender();runCalc()};
+   document.getElementById("scRows").onclick=e=>{const x=e.target.closest("[data-scdel]");if(!x)return;scRead();SC.rows.splice(+x.dataset.scdel,1);scRender();runCalc()};
+   const go=files=>{if(files&&files.length)scAnalyze([...files],key.value.trim(),mdl.value.trim()||"gemini-2.5-flash")};
+   const fi=document.getElementById("scFiles"),dz=document.getElementById("scDrop");
+   fi.onchange=()=>{go(fi.files);fi.value=""};
+   dz.ondragover=e=>{e.preventDefault();dz.classList.add("over")};dz.ondragleave=()=>dz.classList.remove("over");
+   dz.ondrop=e=>{e.preventDefault();dz.classList.remove("over");go(e.dataTransfer.files)};
+   if(SC.msg)document.getElementById("scMsg").innerHTML=SC.msg;
+   document.getElementById("cout").addEventListener("click",e=>{if(e.target.id==="scCopy")copyText(SC.text||"","계산서를 복사했습니다")});
+  },
+  run(){
+   scRead();const side=SC.side,opp=side==="p"?"d":"p",SN={p:"원고",d:"피고"};
+   if(!SC.rows.length)return`<p class="small-note">판결문을 분석하거나 "심급 직접 추가"로 입력하세요.</p>`;
+   const MUL={1:1,2:1.5,3:2},INS={1:"제1심",2:"항소심",3:"상고심"};
+   let total=0;const lines=[];
+   const body=SC.rows.map((r,i)=>{
+     const x=r.value,stamp=x>0?fin(stampBase(x)*MUL[r.ins]*(SC.e?0.9:1)):0,base=x>0?lawyerFee(x):0;
+     const fee=s=>!r.law[s]?0:(r.paid[s]>0?Math.min(base,r.paid[s]):base);
+     const cost=s=>(r.filer===s?stamp:0)+fee(s)+r.svc[s];
+     const A=cost(side),B=cost(opp);
+     const each=/각자/.test(r.burden);const sb=each?null:fracParse(r.burden);const myShare=side==="p"?sb:(sb==null?null:1-sb);
+     const claim=each?0:Math.floor(A-myShare*(A+B));total+=claim;
+     lines.push(`[${INS[r.ins]}${r.no?" "+r.no:""}] 소가 ${won(x)}\n  ${SN[side]} 비용 ${won(A)} (인지 ${won(r.filer===side?stamp:0)}, 변호사보수 ${won(fee(side))}, 송달료 ${won(r.svc[side])})\n  ${SN[opp]} 비용 ${won(B)}\n  ${each?"각자 부담 → 0원":`${SN[side]} 부담 ${pct(myShare)} → ${claim>=0?"상환받을":"지급할"} 금액 ${won(Math.abs(claim))}`}`);
+     return`<tr><td>${INS[r.ins]}${r.no?`<br><span class="small-note">${esc(r.no)}</span>`:""}</td><td class="num">${won(A)}</td><td class="num">${won(B)}</td><td class="num">${each?"각자 부담":pct(myShare)}</td><td class="num"><b>${claim<0?"−":""}${won(Math.abs(claim))}</b></td></tr>`}).join("");
+   SC.text=`소송비용 계산서 (신청인: ${SN[side]})\n${lines.join("\n")}\n합계: ${total>=0?SN[opp]+"가 "+SN[side]+"에게":SN[side]+"가 "+SN[opp]+"에게"} ${won(Math.abs(total))}\n※ 송달료는 실제 사용액으로, 소가·부담비율은 판결문으로 확인 필요`;
+   return`<div class="res-kicker">${total>=0?`${SN[opp]}가 ${SN[side]}에게 상환할 소송비용`:`${SN[side]}가 오히려 ${SN[opp]}에게 지급할 금액`}</div><div class="big num">${won(Math.abs(total))}</div>
+   <div class="otable"><table><thead><tr><th>심급</th><th>${SN[side]} 비용</th><th>${SN[opp]} 비용</th><th>${SN[side]} 부담</th><th>차액</th></tr></thead><tbody>${body}</tbody></table></div>
+   <div><button type="button" class="btn ghost sm" id="scCopy">계산서 복사</button></div>
+   <p class="small-note">차액 = 신청인 비용 − (양쪽 비용 합계 × 신청인 부담비율). 변호사보수는 규칙 별표 기준액(실제 지급액이 더 적으면 그 금액), 인지는 그 심급을 제기한 쪽이 낸 것으로 봅니다. 쌍방 상소, 반소, 감정료·증인여비 등은 반영하지 않았으니 직접 더하세요. AI가 뽑은 값은 반드시 판결문과 대조하세요.</p>`}},
  {id:"interest",t:"판결금 지연이자",basis:"민법 제379조(연 5%), 상법 제54조(연 6%), 소송촉진법 제3조(연 12%)",
   form:`<label class="f">원금<div class="unit"><input type="number" id="i1" value="30000000"><span>원</span></div></label>
   <div class="grid2"><label class="f">이자 시작일 (그날부터)<input type="date" id="i2" value="2025-03-11"></label><label class="f">다 갚는 날 (그날까지)<input type="date" id="i3" value="2026-10-29"></label></div>
