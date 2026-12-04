@@ -238,6 +238,8 @@ function fracParse(s){s=String(s).trim();if(s.includes("/")){const[a,b]=s.split(
 const pct=x=>(x*100).toFixed(2).replace(/\.?0+$/,"")+"%";
 
 /* ---------- 소송비용액 확정: 상태 · 입력 카드 · Gemini 분석 ---------- */
+/* 판결문 분석 중계 서버 주소 (Cloudflare Worker). 비워 두면 각자 Gemini 키를 넣어야 합니다. */
+const AI_PROXY="";
 const SC={side:"p",e:false,rows:[],text:"",msg:"",busy:false};
 const scBlank=i=>({ins:Math.min(3,i+1),no:"",value:0,filer:i===0?"p":"d",law:{p:true,d:true},paid:{p:0,d:0},svc:{p:0,d:0},burden:"1/2",order:"",warn:""});
 function scRender(){
@@ -291,22 +293,31 @@ const SC_SCHEMA={type:"OBJECT",properties:{cases:{type:"ARRAY",items:{type:"OBJE
   plaintiff_burden:{type:"STRING"},value_note:{type:"STRING"}},required:["instance","claim_value","filed_by","cost_order","plaintiff_burden"]}}},required:["cases"]};
 async function scAnalyze(files,apiKey,model){
   if(SC.busy)return;
-  if(!apiKey){document.getElementById("gmSet").open=true;scMsg(`<span style="color:var(--warn)">먼저 위 "Gemini API 설정"에 키를 넣고 저장하세요.</span>`);return}
+  if(!apiKey&&!AI_PROXY){document.getElementById("gmSet").open=true;scMsg(`<span style="color:var(--warn)">먼저 위 "Gemini API 설정"에 키를 넣고 저장하세요.</span>`);return}
   const ok=files.filter(f=>/pdf|image\//.test(f.type));
   if(!ok.length){scMsg(`<span style="color:var(--warn)">PDF나 이미지 파일만 읽을 수 있습니다.</span>`);return}
   const size=ok.reduce((a,f)=>a+f.size,0);
-  if(size>18*1024*1024){scMsg(`<span style="color:var(--warn)">파일 합계가 18MB를 넘습니다. 나눠서 넣어 주세요.</span>`);return}
+  if(size>(apiKey?18:10)*1024*1024){scMsg(`<span style="color:var(--warn)">파일 합계가 ${apiKey?18:10}MB를 넘습니다. 나눠서 넣어 주세요.</span>`);return}
   SC.busy=true;scMsg(`판결문 ${ok.length}개를 읽는 중입니다… (보통 10~40초)`);
   try{
-    const parts=[];for(const f of ok){parts.push({text:`[파일: ${f.name}]`});parts.push({inline_data:{mime_type:f.type||"application/pdf",data:await fileB64(f)}})}
-    parts.push({text:SC_PROMPT});
-    const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:"POST",
-      headers:{"Content-Type":"application/json","x-goog-api-key":apiKey},
-      body:JSON.stringify({contents:[{role:"user",parts}],generationConfig:{temperature:0,responseMimeType:"application/json",responseSchema:SC_SCHEMA}})});
-    const j=await res.json().catch(()=>({}));
-    if(!res.ok){const m=j.error&&j.error.message||res.statusText;throw new Error(res.status===400&&/API key/i.test(m)?"API 키가 올바르지 않습니다.":res.status===404?`모델 "${model}"을 찾을 수 없습니다. 설정에서 모델명을 확인하세요.`:res.status===429?"사용 한도를 넘었습니다. 잠시 뒤 다시 시도하세요.":m)}
-    const txt=(j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts||[]).map(p=>p.text||"").join("");
-    const data=JSON.parse(txt);const cs=(data.cases||[]).sort((a,b)=>(a.instance||1)-(b.instance||1));
+    let data;
+    if(apiKey){ // 내 Gemini 키로 직접 호출
+      const parts=[];for(const f of ok){parts.push({text:`[파일: ${f.name}]`});parts.push({inline_data:{mime_type:f.type||"application/pdf",data:await fileB64(f)}})}
+      parts.push({text:SC_PROMPT});
+      const res=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{method:"POST",
+        headers:{"Content-Type":"application/json","x-goog-api-key":apiKey},
+        body:JSON.stringify({contents:[{role:"user",parts}],generationConfig:{temperature:0,responseMimeType:"application/json",responseSchema:SC_SCHEMA}})});
+      const j=await res.json().catch(()=>({}));
+      if(!res.ok){const m=j.error&&j.error.message||res.statusText;throw new Error(res.status===400&&/API key/i.test(m)?"API 키가 올바르지 않습니다.":res.status===404?`모델 "${model}"을 찾을 수 없습니다. 설정에서 모델명을 확인하세요.`:res.status===429?"사용 한도를 넘었습니다. 잠시 뒤 다시 시도하세요.":m)}
+      data=JSON.parse((j.candidates&&j.candidates[0]&&j.candidates[0].content&&j.candidates[0].content.parts||[]).map(p=>p.text||"").join(""));
+    }else{ // 사이트 공용 중계 서버
+      const files=[];for(const f of ok)files.push({name:f.name,mime:f.type||"application/pdf",data:await fileB64(f)});
+      const res=await fetch(AI_PROXY,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({files})});
+      const j=await res.json().catch(()=>({}));
+      if(!res.ok)throw new Error(j.error||"분석 서버에 연결하지 못했습니다.");
+      data=j;
+    }
+    const cs=(data.cases||[]).sort((a,b)=>(a.instance||1)-(b.instance||1));
     if(!cs.length)throw new Error("판결문에서 필요한 내용을 찾지 못했습니다.");
     const side=v=>/피고/.test(v||"")?"d":"p";
     SC.rows=cs.map(c=>{const r=scBlank(0);const warn=[];
@@ -338,13 +349,13 @@ const CALCS=[
   run(){const x=v("f1"),paid=v("f2");const a=x>0?lawyerFee(x):0;const r=paid>0?Math.min(a,paid):a;
    return`<div class="res-kicker">한 심급에 산입되는 보수</div><div class="big num">${won(r)}</div><dl class="kv num"><dt>별표 기준액</dt><dd>${won(a)}</dd>${paid>0?`<dt>실제 지급액</dt><dd>${won(paid)}</dd>`:""}</dl><p class="small-note">심급마다 따로 계산합니다. 소가를 산정할 수 없는 사건, 가압류·가처분 등은 규칙의 별도 기준을 확인하세요.</p>`}},
  {id:"costs",t:"소송비용액 확정 (판결문 AI 분석)",basis:"민사소송법 제110조 · 인지법 · 변호사보수의 소송비용 산입에 관한 규칙 · 판결문은 Gemini API로 분석",
-  form:`<details class="opt" id="gmSet"><summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--fg)">Gemini API 설정 <span id="gmState" class="badge"></span></summary>
+  form:`<details class="opt" id="gmSet"><summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--fg)">${AI_PROXY?"내 Gemini 키 사용 (선택)":"Gemini API 설정"} <span id="gmState" class="badge"></span></summary>
    <label class="f">API 키 (aistudio.google.com 에서 발급)<input type="password" id="gmKey" autocomplete="off" placeholder="AIza..."></label>
    <label class="f">모델<input type="text" id="gmModel" list="gmModels"></label><datalist id="gmModels"><option value="gemini-2.5-flash"><option value="gemini-2.5-pro"></datalist>
    <div style="display:flex;gap:6px;flex-wrap:wrap"><button type="button" class="btn sm" id="gmSave">이 브라우저에 저장</button><button type="button" class="btn ghost sm" id="gmDel">키 지우기</button></div>
    <p class="small-note" style="margin:0">키는 이 브라우저에만 저장되고 Google 외 다른 곳으로 보내지 않습니다. 공용 PC에서는 쓰고 나서 지우세요. 무료 등급 키로 보낸 자료는 Google이 서비스 개선에 쓸 수 있으니, 의뢰인 사건은 결제가 연결된 유료 등급 키를 권합니다.</p></details>
   <div class="panel" style="padding:18px;display:grid;gap:10px">
-   <label class="drop" id="scDrop"><input type="file" id="scFiles" accept="application/pdf,image/*" multiple hidden><b>판결문을 끌어다 놓거나 눌러서 첨부</b><span>PDF·스캔본·사진 모두 됩니다. 1심·항소심·상고심을 함께 넣으면 심급별로 나눠 계산합니다. 첨부하면 바로 읽습니다.</span></label>
+   <label class="drop" id="scDrop"><input type="file" id="scFiles" accept="application/pdf,image/*" multiple hidden><b>판결문을 끌어다 놓거나 눌러서 첨부</b><span>PDF·스캔본·사진 모두 됩니다. 1심·항소심·상고심을 함께 넣으면 심급별로 나눠 계산합니다. 첨부하면 바로 읽습니다. 판결문은 분석을 위해 Google Gemini로 보내지며 이 사이트에 저장되지 않습니다.</span></label>
    <div class="small-note" id="scMsg" aria-live="polite"></div>
   </div>
   <div class="grid2"><label class="f">신청인 (비용을 받으려는 쪽)<select id="scSide"><option value="p">원고</option><option value="d">피고</option></select></label></div>
@@ -355,8 +366,8 @@ const CALCS=[
    const K="ld-gemini";const cfg=LS.get(K,{key:"",model:"gemini-2.5-flash"});
    const key=document.getElementById("gmKey"),mdl=document.getElementById("gmModel"),stt=document.getElementById("gmState");
    key.value=cfg.key||"";mdl.value=cfg.model||"gemini-2.5-flash";
-   const showState=()=>{stt.textContent=key.value?"키 저장됨":"키 필요";stt.className="badge"+(key.value?"":" strong")};showState();
-   if(!cfg.key)document.getElementById("gmSet").open=true;
+   const showState=()=>{stt.textContent=key.value?"내 키 사용 중":AI_PROXY?"사이트 공용 사용 중":"키 필요";stt.className="badge"+(key.value||AI_PROXY?"":" strong")};showState();
+   if(!cfg.key&&!AI_PROXY)document.getElementById("gmSet").open=true;
    document.getElementById("gmSave").onclick=()=>{LS.set(K,{key:key.value.trim(),model:mdl.value.trim()||"gemini-2.5-flash"});showState();toast("저장했습니다")};
    document.getElementById("gmDel").onclick=()=>{key.value="";LS.set(K,{key:"",model:mdl.value});showState();toast("키를 지웠습니다")};
    document.getElementById("scSide").value=SC.side;document.getElementById("scE").checked=SC.e;
