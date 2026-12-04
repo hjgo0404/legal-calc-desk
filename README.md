@@ -39,13 +39,10 @@
 1. https://dash.cloudflare.com 가입 → **Workers & Pages** → **Create** → **Start with Hello World** → 이름 `legal-calc-ai` → **Deploy**
 2. **Edit code** → 기존 코드를 모두 지우고 `worker/worker.js` 내용을 붙여 넣기 → **Deploy**
 3. 워커의 **Settings → Variables and Secrets → Add** → Type **Secret**, 이름 `GEMINI_API_KEY`, 값에 Gemini 키 → **Deploy**
-   - (선택) 일반 변수 `GEMINI_MODEL`로 모델 변경 (기본 `gemini-2.5-flash`)
+   - 모델은 그 키로 쓸 수 있는 최신 Flash 모델을 자동으로 고릅니다. 특정 모델을 쓰려면 일반 변수 `GEMINI_MODEL`에 모델명을 넣으세요.
 4. 워커 주소(`https://legal-calc-ai.○○○.workers.dev`)를 `js/app.js`의 `const AI_PROXY="";` 따옴표 안에 넣기
 
 보호 장치: 이 사이트 주소에서 온 요청만 받고, 판결문 파일(PDF·이미지, 최대 5개·15MB)만 받으며, 프롬프트는 서버가 정한 것만 씁니다. 비용은 키 주인에게 청구되므로 Google 쪽에서 예산 알림이나 한도를 걸어 두세요. `wrangler.toml`을 쓰면 IP당 분당 횟수 제한도 켤 수 있습니다.
-
-### 개인 키로 쓰기 (선택)
-계산기의 "내 Gemini 키 사용"에 자기 키를 넣으면 중계 서버를 거치지 않고 그 브라우저에서 Google로 직접 보냅니다.
 
 무료 등급 키로 보낸 자료는 Google이 서비스 개선에 쓸 수 있으므로, 의뢰인 사건을 다루면 결제가 연결된 유료 등급 키를 쓰세요.
 

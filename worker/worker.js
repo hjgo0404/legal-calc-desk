@@ -24,6 +24,35 @@ const SC_SCHEMA={type:"OBJECT",properties:{cases:{type:"ARRAY",items:{type:"OBJE
   plaintiff_lawyer:{type:"BOOLEAN"},defendant_lawyer:{type:"BOOLEAN"},cost_order:{type:"STRING"},cost_scope:{type:"STRING"},
   plaintiff_burden:{type:"STRING"},value_note:{type:"STRING"}},required:["instance","claim_value","filed_by","cost_order","plaintiff_burden"]}}},required:["cases"]};
 
+
+// 모델 자동 선택: GEMINI_MODEL 변수가 없으면 이 키로 쓸 수 있는 최신 Flash 모델을 찾음
+let cachedModel = null;
+const ver = n => (n.match(/gemini-([\d.]+)/) || [, "0"])[1].split(".").map(Number);
+const newer = (a, b) => { const x = ver(a), y = ver(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (y[i] || 0) - (x[i] || 0); } return a.length - b.length; };
+async function pickModel(key, avoid = []) {
+  const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { headers: { "x-goog-api-key": key } });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error("모델 목록을 가져오지 못했습니다: " + (j.error?.message || r.status));
+  const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes("generateContent"))
+    .map(m => m.name.replace(/^models\//, "")).filter(n => !avoid.includes(n));
+  const bad = /lite|image|tts|live|audio|embedding|thinking|exp|robotics|computer/;
+  const tiers = [
+    names.filter(n => /^gemini-[\d.]+-flash$/.test(n)),                       // 정식 Flash
+    names.filter(n => /^gemini-[\d.]+-flash/.test(n) && !bad.test(n)),         // Flash 미리보기 등
+    names.filter(n => /^gemini-(flash-latest|pro-latest)$/.test(n)),
+    names.filter(n => /^gemini-[\d.]+-pro/.test(n) && !bad.test(n))
+  ];
+  for (const t of tiers) if (t.length) return t.sort(newer)[0];
+  throw new Error("이 키로 쓸 수 있는 Gemini 모델이 없습니다.");
+}
+async function callGemini(key, model, parts) {
+  return fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": key },
+    body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SC_SCHEMA } })
+  });
+}
+
 const isAllowed = o => ALLOWED_ORIGINS.includes(o) || /^http:\/\/localhost(:\d+)?$/.test(o || "");
 const cors = o => ({
   "Access-Control-Allow-Origin": isAllowed(o) ? o : ALLOWED_ORIGINS[0],
@@ -62,16 +91,21 @@ export default {
     const parts = [];
     files.forEach((f, i) => { parts.push({ text: `[파일 ${i + 1}]` }); parts.push({ inline_data: { mime_type: f.mime, data: f.data } }); });
     parts.push({ text: SC_PROMPT });
-    const model = env.GEMINI_MODEL || "gemini-2.5-flash";
-    const g = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
-      body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { temperature: 0, responseMimeType: "application/json", responseSchema: SC_SCHEMA } })
-    });
+    let model, g;
+    try {
+      model = env.GEMINI_MODEL || cachedModel || (cachedModel = await pickModel(env.GEMINI_API_KEY));
+      g = await callGemini(env.GEMINI_API_KEY, model, parts);
+      if (g.status === 404) { // 모델이 없어졌으면 다시 골라 한 번 더
+        cachedModel = await pickModel(env.GEMINI_API_KEY, [model]); model = cachedModel;
+        g = await callGemini(env.GEMINI_API_KEY, model, parts);
+      }
+    } catch (e) { return reply(origin, 502, { error: String(e.message || e) }); }
     const j = await g.json().catch(() => ({}));
     if (!g.ok) {
-      const status = g.status === 429 ? 429 : 502;
-      return reply(origin, status, { error: g.status === 429 ? "AI 사용 한도를 넘었습니다. 잠시 뒤 다시 시도하세요." : "AI 분석 서버 오류입니다. 잠시 뒤 다시 시도하세요." });
+      if (g.status === 429) return reply(origin, 429, { error: "AI 사용 한도를 넘었습니다. 잠시 뒤 다시 시도하세요." });
+      const m = j.error?.message || "";
+      const why = /API key/i.test(m) ? "서버의 GEMINI_API_KEY가 올바르지 않습니다." : `AI 서버 오류 (${g.status}, 모델 ${model}): ${m.slice(0, 200)}`;
+      return reply(origin, 502, { error: why });
     }
     const txt = (j.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
     try { return reply(origin, 200, JSON.parse(txt)); }
