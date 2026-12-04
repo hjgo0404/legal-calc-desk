@@ -239,7 +239,7 @@ const pct=x=>(x*100).toFixed(2).replace(/\.?0+$/,"")+"%";
 
 /* ---------- 소송비용액 확정: 상태 · 입력 카드 · Gemini 분석 ---------- */
 /* 판결문 분석 중계 서버 주소 (Cloudflare Worker). 비워 두면 각자 Gemini 키를 넣어야 합니다. */
-const AI_PROXY="";
+const AI_PROXY="https://legal-calc-ai.hjgo0404.workers.dev/";
 const SC={side:"p",e:false,rows:[],text:"",msg:"",busy:false};
 const scBlank=i=>({ins:Math.min(3,i+1),no:"",value:0,filer:i===0?"p":"d",law:{p:true,d:true},paid:{p:0,d:0},svc:{p:0,d:0},burden:"1/2",order:"",warn:""});
 function scRender(){
